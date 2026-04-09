@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Space Rocket Launch</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      overflow: hidden;
+      font-family: 'Courier New', monospace;
+      user-select: none;
+    }
+
+    canvas {
+      display: block;
+    }
+
+    #ui {
+      position: fixed;
+      bottom: 30px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      z-index: 10;
+    }
+
+    #countdown {
+      color: #ff4400;
+      font-size: 48px;
+      font-weight: bold;
+      text-shadow: 0 0 20px #ff4400, 0 0 40px #ff2200;
+      letter-spacing: 4px;
+      transition: opacity 0.5s;
+    }
+
+    #launch-btn {
+      background: linear-gradient(135deg, #ff4400, #ff0000);
+      color: white;
+      border: 2px solid #ff6600;
+      padding: 14px 40px;
+      font-size: 20px;
+      font-family: 'Courier New', monospace;
+      font-weight: bold;
+      letter-spacing: 3px;
+      cursor: pointer;
+      border-radius: 4px;
+      box-shadow: 0 0 20px #ff4400, 0 0 40px #ff220055;
+      transition: all 0.2s;
+    }
+
+    #launch-btn:hover {
+      background: linear-gradient(135deg, #ff6600, #ff2200);
+      box-shadow: 0 0 30px #ff6600, 0 0 60px #ff440088;
+      transform: scale(1.05);
+    }
+
+    #launch-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    #status {
+      color: #00ffcc;
+      font-size: 14px;
+      letter-spacing: 2px;
+      text-shadow: 0 0 10px #00ffcc;
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <div id="countdown">T - 10</div>
+  <button id="launch-btn">LAUNCH</button>
+  <div id="status">SYSTEMS NOMINAL</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── State ───────────────────────────────────────────────────────────────────
+let phase = 'idle';     // idle | countdown | launch | space
+let countdownVal = 10;
+let countdownTimer = null;
+
+// Rocket position (bottom-center of rocket body)
+let rocketX, rocketY, rocketVY;
+let rocketAngle = 0;   // slight tilt for drama
+
+// Particles
+let particles = [];
+let stars = [];
+let smokeParticles = [];
+let explosionParticles = [];
+
+// Camera scroll
+let camY = 0;
+let targetCamY = 0;
+
+// ─── Stars ───────────────────────────────────────────────────────────────────
+function initStars() {
+  stars = [];
+  for (let i = 0; i < 350; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H * 6 - H * 3,
+      r: Math.random() * 1.8 + 0.3,
+      brightness: Math.random(),
+      twinkleSpeed: Math.random() * 0.05 + 0.01,
+      twinklePhase: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+// ─── Particle helpers ─────────────────────────────────────────────────────────
+function spawnFlame(x, y) {
+  const spread = 18;
+  for (let i = 0; i < 4; i++) {
+    const speed = Math.random() * 6 + 4;
+    const angle = Math.PI / 2 + (Math.random() - 0.5) * 0.6;
+    particles.push({
+      x: x + (Math.random() - 0.5) * spread,
+      y,
+      vx: Math.cos(angle) * speed * 0.4 * (Math.random() - 0.5),
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: Math.random() * 0.04 + 0.025,
+      size: Math.random() * 14 + 6,
+      type: 'flame'
+    });
+  }
+}
+
+function spawnSmoke(x, y) {
+  smokeParticles.push({
+    x: x + (Math.random() - 0.5) * 40,
+    y,
+    vx: (Math.random() - 0.5) * 1.5,
+    vy: Math.random() * 1.5 + 0.5,
+    life: 1,
+    decay: Math.random() * 0.005 + 0.003,
+    size: Math.random() * 30 + 15,
+    grey: Math.floor(Math.random() * 80 + 100)
+  });
+}
+
+function spawnGroundExplosion(x, y) {
+  for (let i = 0; i < 80; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 8 + 2;
+    explosionParticles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 4,
+      life: 1,
+      decay: Math.random() * 0.015 + 0.008,
+      size: Math.random() * 8 + 2,
+      hue: Math.random() * 40       // orange-yellow range
+    });
+  }
+}
+
+// ─── Drawing helpers ──────────────────────────────────────────────────────────
+function drawSky(scrollY) {
+  // Gradient that transitions from ground-blue to space-black based on altitude
+  const altitude = Math.max(0, scrollY) / (H * 3);
+  const t = Math.min(1, altitude);
+
+  // Sky colours
+  const r = Math.round(lerp(20, 0, t));
+  const g = Math.round(lerp(10, 0, t));
+  const b = Math.round(lerp(50, 0, t));
+
+  // Horizon gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, `rgb(${r},${g},${b})`);
+  grad.addColorStop(1, `rgb(${Math.round(r*0.3)},${Math.round(g*0.3)},${Math.round(b*0.3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawStars(scrollY) {
+  const altitude = Math.max(0, scrollY) / (H * 1.5);
+  const alpha = Math.min(1, altitude);
+  if (alpha <= 0) return;
+
+  const t = performance.now() / 1000;
+  stars.forEach(s => {
+    const screenY = s.y - scrollY;
+    if (screenY < -20 || screenY > H + 20) return;
+    const twinkle = 0.5 + 0.5 * Math.sin(t * s.twinkleSpeed * 60 + s.twinklePhase);
+    ctx.globalAlpha = alpha * (0.4 + 0.6 * twinkle) * s.brightness;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(s.x, screenY, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawGround(scrollY) {
+  const groundScreenY = H - scrollY;
+  if (groundScreenY > H + 50) return;
+
+  // Launchpad surface
+  const grad = ctx.createLinearGradient(0, groundScreenY - 60, 0, groundScreenY + 40);
+  grad.addColorStop(0, '#1a1a2e');
+  grad.addColorStop(1, '#0d0d1a');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, groundScreenY - 10, W, H + 50);
+
+  // Horizon line glow
+  ctx.strokeStyle = '#ff440033';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, groundScreenY - 10);
+  ctx.lineTo(W, groundScreenY - 10);
+  ctx.stroke();
+
+  // Launchpad concrete slab
+  const padW = 180, padH = 20;
+  const padX = rocketX - padW / 2;
+  const padY = groundScreenY - 10;
+  ctx.fillStyle = '#2a2a3a';
+  ctx.fillRect(padX, padY, padW, padH);
+
+  // Pad stripes
+  ctx.fillStyle = '#ffcc00';
+  for (let i = 0; i < 5; i++) {
+    ctx.fillRect(padX + i * 36, padY, 18, 4);
+  }
+
+  // Support tower
+  if (phase !== 'space' || camY < H * 1.5) {
+    const towerX = rocketX + 55;
+    const towerH = 200;
+    const towerY = groundScreenY - 10 - towerH;
+    ctx.fillStyle = '#333344';
+    ctx.fillRect(towerX, towerY, 12, towerH);
+    // cross beams
+    ctx.strokeStyle = '#444455';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.moveTo(towerX, towerY + i * 40);
+      ctx.lineTo(towerX + 12, towerY + i * 40 + 20);
+      ctx.stroke();
+    }
+    // arm
+    if (phase === 'idle' || phase === 'countdown') {
+      ctx.fillStyle = '#444455';
+      ctx.fillRect(towerX - 60, towerY + 20, 60, 8);
+    }
+  }
+}
+
+function drawRocket(x, y, scrollY) {
+  const screenX = x;
+  const screenY = y - scrollY;
+
+  ctx.save();
+  ctx.translate(screenX, screenY);
+  ctx.rotate(rocketAngle);
+
+  // ── Body ──
+  const bW = 34, bH = 160;
+  const bodyGrad = ctx.createLinearGradient(-bW/2, 0, bW/2, 0);
+  bodyGrad.addColorStop(0, '#ccccdd');
+  bodyGrad.addColorStop(0.4, '#ffffff');
+  bodyGrad.addColorStop(0.7, '#ddddee');
+  bodyGrad.addColorStop(1, '#aaaabb');
+  ctx.fillStyle = bodyGrad;
+  roundRect(ctx, -bW/2, -bH, bW, bH, 6);
+  ctx.fill();
+
+  // ── Nose cone ──
+  ctx.beginPath();
+  ctx.moveTo(-bW/2, -bH);
+  ctx.quadraticCurveTo(-bW/2, -bH - 60, 0, -bH - 80);
+  ctx.quadraticCurveTo(bW/2, -bH - 60, bW/2, -bH);
+  ctx.closePath();
+  const noseGrad = ctx.createLinearGradient(-bW/2, 0, bW/2, 0);
+  noseGrad.addColorStop(0, '#cc2222');
+  noseGrad.addColorStop(0.5, '#ff4444');
+  noseGrad.addColorStop(1, '#aa1111');
+  ctx.fillStyle = noseGrad;
+  ctx.fill();
+
+  // ── Windows ──
+  [-110, -75, -40].forEach(wy => {
+    ctx.beginPath();
+    ctx.arc(0, wy, 8, 0, Math.PI * 2);
+    ctx.fillStyle = '#88ccff';
+    ctx.fill();
+    ctx.strokeStyle = '#aaaacc';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    // window shine
+    ctx.beginPath();
+    ctx.arc(-3, wy - 3, 3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fill();
+  });
+
+  // ── NASA-style stripe ──
+  ctx.fillStyle = '#003399';
+  ctx.fillRect(-bW/2, -bH + 50, bW, 18);
+  ctx.fillStyle = 'white';
+  ctx.font = 'bold 9px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillText('LAUNCH CO', 0, -bH + 63);
+
+  // ── Fins ──
+  [[-1, -1], [1, 1]].forEach(([sx, _]) => {
+    ctx.beginPath();
+    ctx.moveTo(sx * bW/2, 0);
+    ctx.lineTo(sx * (bW/2 + 40), 20);
+    ctx.lineTo(sx * (bW/2 + 28), -40);
+    ctx.lineTo(sx * bW/2, -50);
+    ctx.closePath();
+    const finGrad = ctx.createLinearGradient(sx * bW/2, 0, sx * (bW/2 + 40), 0);
+    finGrad.addColorStop(0, '#cc2222');
+    finGrad.addColorStop(1, '#881111');
+    ctx.fillStyle = finGrad;
+    ctx.fill();
+  });
+
+  // ── Engine bell ──
+  ctx.beginPath();
+  ctx.moveTo(-10, 0);
+  ctx.lineTo(-16, 20);
+  ctx.lineTo(16, 20);
+  ctx.lineTo(10, 0);
+  ctx.closePath();
+  const bellGrad = ctx.createLinearGradient(-16, 0, 16, 0);
+  bellGrad.addColorStop(0, '#555566');
+  bellGrad.addColorStop(0.5, '#888899');
+  bellGrad.addColorStop(1, '#555566');
+  ctx.fillStyle = bellGrad;
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawFlames(scrollY) {
+  particles.forEach(p => {
+    const screenY = p.y - scrollY;
+    const t = 1 - p.life;
+    // flame colour: white → yellow → orange → red → transparent
+    let r, g, b;
+    if (t < 0.3) { r=255; g=255; b=200; }
+    else if (t < 0.6) { r=255; g=180; b=50; }
+    else if (t < 0.8) { r=255; g=80; b=0; }
+    else { r=180; g=20; b=0; }
+
+    ctx.globalAlpha = p.life * 0.9;
+    const rad = ctx.createRadialGradient(p.x, screenY, 0, p.x, screenY, p.size);
+    rad.addColorStop(0, `rgb(${r},${g},${b})`);
+    rad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = rad;
+    ctx.beginPath();
+    ctx.arc(p.x, screenY, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawSmoke(scrollY) {
+  smokeParticles.forEach(p => {
+    const screenY = p.y - scrollY;
+    ctx.globalAlpha = p.life * 0.25;
+    const rad = ctx.createRadialGradient(p.x, screenY, 0, p.x, screenY, p.size);
+    rad.addColorStop(0, `rgb(${p.grey},${p.grey},${p.grey})`);
+    rad.addColorStop(1, `rgba(${p.grey},${p.grey},${p.grey},0)`);
+    ctx.fillStyle = rad;
+    ctx.beginPath();
+    ctx.arc(p.x, screenY, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawExplosion(scrollY) {
+  explosionParticles.forEach(p => {
+    const screenY = p.y - scrollY;
+    const r = Math.round(255);
+    const g = Math.round(p.hue * 6);
+    const b = 0;
+    ctx.globalAlpha = p.life * 0.8;
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.beginPath();
+    ctx.arc(p.x, screenY, p.size * p.life, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  if (phase !== 'launch' && phase !== 'space') return;
+  const alt = Math.max(0, Math.round((H - rocketY) / 10));
+  const vel = Math.abs(Math.round(rocketVY * 10));
+
+  ctx.fillStyle = 'rgba(0,255,200,0.15)';
+  ctx.strokeStyle = '#00ffcc';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  roundRect(ctx, 20, 20, 180, 80, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#00ffcc';
+  ctx.font = '12px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(`ALT:  ${alt.toString().padStart(6)} m`, 34, 46);
+  ctx.fillText(`VEL:  ${vel.toString().padStart(6)} m/s`, 34, 64);
+  ctx.fillText(`FUEL: ${'█'.repeat(Math.max(0, 10 - Math.floor(alt/200))).padEnd(10,'░')}`, 34, 82);
+}
+
+// ─── Update ───────────────────────────────────────────────────────────────────
+let frameCount = 0;
+let launchFlash = 0;
+
+function update(dt) {
+  frameCount++;
+
+  // Camera follows rocket
+  if (phase === 'launch' || phase === 'space') {
+    targetCamY = rocketY - H * 0.45;
+    camY += (targetCamY - camY) * 0.06;
+  }
+
+  if (phase === 'launch') {
+    // Thrust increases over time
+    const thrust = 0.18 + frameCount * 0.0008;
+    rocketVY = Math.min(rocketVY + thrust, 22);
+    rocketY -= rocketVY;
+
+    // Slight roll
+    rocketAngle = Math.sin(frameCount * 0.01) * 0.03;
+
+    // Spawn exhaust
+    const exhaustY = rocketY + 20;
+    if (frameCount % 1 === 0) spawnFlame(rocketX, exhaustY);
+    if (frameCount % 3 === 0) spawnSmoke(rocketX, exhaustY + 30);
+
+    if (rocketY < -H * 3) phase = 'space';
+  }
+
+  // Update flame particles
+  particles = particles.filter(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= p.decay;
+    p.size *= 0.97;
+    return p.life > 0;
+  });
+
+  // Update smoke
+  smokeParticles = smokeParticles.filter(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.size += 0.5;
+    p.life -= p.decay;
+    return p.life > 0;
+  });
+
+  // Update ground explosion
+  explosionParticles = explosionParticles.filter(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.15;
+    p.life -= p.decay;
+    return p.life > 0;
+  });
+
+  launchFlash = Math.max(0, launchFlash - 0.03);
+}
+
+// ─── Render ───────────────────────────────────────────────────────────────────
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  drawSky(camY);
+  drawStars(camY);
+  drawGround(camY);
+  drawSmoke(camY);
+  drawExplosion(camY);
+  drawFlames(camY);
+  drawRocket(rocketX, rocketY, camY);
+  drawHUD();
+
+  // Launch flash overlay
+  if (launchFlash > 0) {
+    ctx.fillStyle = `rgba(255,200,100,${launchFlash * 0.6})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ─── Loop ─────────────────────────────────────────────────────────────────────
+let lastTime = 0;
+function loop(ts) {
+  const dt = Math.min((ts - lastTime) / 16.67, 3);
+  lastTime = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+function init() {
+  rocketX = W / 2;
+  rocketY = H - 10 - 160;   // sits on the ground (bottom of body at ground)
+  rocketVY = 0;
+  rocketAngle = 0;
+  camY = 0;
+  targetCamY = 0;
+  particles = [];
+  smokeParticles = [];
+  explosionParticles = [];
+  frameCount = 0;
+  initStars();
+}
+
+// ─── UI ───────────────────────────────────────────────────────────────────────
+const btn = document.getElementById('launch-btn');
+const cdEl = document.getElementById('countdown');
+const statusEl = document.getElementById('status');
+
+btn.addEventListener('click', () => {
+  if (phase !== 'idle') return;
+  phase = 'countdown';
+  btn.disabled = true;
+  countdownVal = 10;
+  cdEl.textContent = `T - ${countdownVal}`;
+  statusEl.textContent = 'IGNITION SEQUENCE INITIATED';
+
+  const statuses = [
+    'FUEL PRESSURIZATION...',
+    'OXIDIZER LOADING...',
+    'GUIDANCE ONLINE...',
+    'ALL SYSTEMS GO...',
+    'IGNITION SEQUENCE START',
+    'MAIN ENGINE START',
+    'LIFTOFF CONFIRMED!',
+    '',
+    '',
+    ''
+  ];
+
+  countdownTimer = setInterval(() => {
+    countdownVal--;
+    if (countdownVal > 0) {
+      cdEl.textContent = `T - ${countdownVal}`;
+      statusEl.textContent = statuses[10 - countdownVal] || 'GO!';
+      if (countdownVal <= 3) {
+        // Pre-ignition flame flicker
+        spawnFlame(rocketX, rocketY + 20);
+        spawnSmoke(rocketX, rocketY + 50);
+      }
+    } else {
+      cdEl.textContent = 'LAUNCH!';
+      statusEl.textContent = '🚀 WE HAVE LIFTOFF!';
+      clearInterval(countdownTimer);
+      launchFlash = 1;
+      spawnGroundExplosion(rocketX, H - 10);
+      rocketVY = 2;
+      phase = 'launch';
+      setTimeout(() => {
+        cdEl.style.opacity = '0';
+        setTimeout(() => {
+          document.getElementById('ui').style.display = 'none';
+        }, 600);
+      }, 1200);
+    }
+  }, 1000);
+});
+
+// Reset on click when in space
+canvas.addEventListener('click', () => {
+  if (phase === 'space') {
+    phase = 'idle';
+    init();
+    const ui = document.getElementById('ui');
+    ui.style.display = 'flex';
+    cdEl.style.opacity = '1';
+    cdEl.textContent = 'T - 10';
+    statusEl.textContent = 'SYSTEMS NOMINAL';
+    btn.disabled = false;
+  }
+});
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ─── Start ────────────────────────────────────────────────────────────────────
+init();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
